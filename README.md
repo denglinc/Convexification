@@ -26,6 +26,3 @@ uv run jupyter nbconvert \
 
 The notebook is
 [`Convexification.ipynb`](Convexification.ipynb).
-This is an educational Python implementation informed by the pinned official
-CT-SCvx repository and later reference software; it is not the historical
-paper code.
