@@ -29,3 +29,13 @@ The notebook is
 This is an educational Python implementation informed by the pinned official
 CT-SCvx repository and later reference software; it is not the historical
 paper code.
+
+## Related
+
+The companion
+[`splitQP/pipg`](https://github.com/denglinc/splitQP/tree/main/pipg)
+looks at the solver side of these problems: when can a customized,
+factorization-free first-order method outperform a more general implicit
+solve? Interestingly, this direction has been developed for real-time
+onboard 6-DoF powered-descent guidance in
+[AIAA 2023-2003](https://doi.org/10.2514/6.2023-2003).
