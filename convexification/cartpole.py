@@ -22,7 +22,7 @@ from .numerics import (
 
 @dataclass(frozen=True)
 class CartpoleParameters:
-    """Physical and transcription parameters for the swing-up."""
+    """Physical and grid parameters for cart-pole swing-up (K = 16, t_f = 5.0 s, |p| <= 0.28 m)."""
 
     cart_mass: float = 1.0
     pole_mass: float = 0.2
@@ -52,8 +52,15 @@ CARTPOLE_TARGET = np.array([0.0, np.pi, 0.0, 0.0])
 def build_cartpole_symbolics(
     p: CartpoleParameters = CARTPOLE,
 ) -> tuple[ca.Function, ca.Function, ca.Function]:
-    """Construct the nonlinear dynamics and analytic Jacobians."""
-
+    """
+    Builds symbolic CasADi graphs for cart-pole dynamics dx/dt = f(x, u) and Jacobians (df/dx, df/du).
+    Args:
+        - p: cart-pole physical parameters
+    Returns:
+        - cartpole_f: CasADi map (x: (4,), u: (1,)) -> dx/dt: (4,)
+        - cartpole_a: CasADi map (x: (4,), u: (1,)) -> df/dx: (4, 4)
+        - cartpole_b: CasADi map (x: (4,), u: (1,)) -> df/du: (4, 1)
+    """
     # One symbolic definition supplies both the NLP initializer and the
     # Jacobians used in variational flow integration.
     x = ca.MX.sym("x", 4)
@@ -101,10 +108,17 @@ def cartpole_f(
     x: np.ndarray,
     u: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate the nonlinear cart-pole dynamics."""
-
+    """
+    Evaluates nonlinear cart-pole dynamics dx/dt = [p_dot, theta_dot, p_ddot, theta_ddot].
+    Args:
+        - t: timestamp (unused; autonomous)
+        - x: state [p, theta, p_dot, theta_dot], shape (4,)
+        - u: horizontal cart force [F], shape (1,)
+    Returns:
+        - dx_dt: time derivative, shape (4,)
+    """
     del t
-    return np.asarray(CART_F_CA(x, u)).reshape(-1)
+    return np.asarray(CART_F_CA(x, u)).reshape(-1)  # (4,)
 
 
 def cartpole_f_jac(
@@ -112,21 +126,37 @@ def cartpole_f_jac(
     x: np.ndarray,
     u: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate the dynamics and their analytic Jacobians."""
-
+    """
+    Evaluates cart-pole dynamics dx/dt = f(x, u) and analytic Jacobians (df/dx, df/du).
+    Args:
+        - t: timestamp (unused; autonomous)
+        - x: state [p, theta, p_dot, theta_dot], shape (4,)
+        - u: horizontal cart force [F], shape (1,)
+    Returns:
+        - fx: vector field f(x, u), shape (4,)
+        - A: state Jacobian df/dx, shape (4, 4)
+        - B: control Jacobian df/du, shape (4, 1)
+    """
     del t
     return (
-        np.asarray(CART_F_CA(x, u)).reshape(-1),
-        np.asarray(CART_A_CA(x, u)),
-        np.asarray(CART_B_CA(x, u)),
+        np.asarray(CART_F_CA(x, u)).reshape(-1),  # (4,)
+        np.asarray(CART_A_CA(x, u)),  # (4, 4)
+        np.asarray(CART_B_CA(x, u)),  # (4, 1)
     )
 
 
 def coarse_cartpole_initializer(
     p: CartpoleParameters = CARTPOLE,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Generate a coarse primal swing-up family with IPOPT."""
-
+    """
+    Solves a loose-tolerance 15-interval multiple-shooting NLP in IPOPT for a coarse swing-up guess.
+    Args:
+        - p: cart-pole physical parameters
+    Returns:
+        - x_init: coarse knot states, shape (4, intervals + 1)
+        - u_init: coarse ZOH interval forces, shape (1, intervals)
+        - metadata: solver diagnostics dictionary
+    """
     intervals = p.initializer_intervals
     dt = p.final_time / intervals
     x_symbol = ca.MX.sym("x_init", 4)
@@ -216,8 +246,16 @@ def prepare_cartpole_reference(
     dict[str, Any],
     tuple[np.ndarray, np.ndarray, np.ndarray],
 ]:
-    """Build the common nonlinear-rollout reference for both methods."""
-
+    """
+    Resamples primal controls from coarse_cartpole_initializer onto p.t_nodes and rolls out x_ref.
+    Args:
+        - p: cart-pole physical parameters
+    Returns:
+        - initial_state: dynamically consistent knot reference states, shape (4, K)
+        - initial_control: resampled ZOH reference forces, shape (1, K - 1)
+        - metadata: coarse initializer summary dictionary
+        - dense: tuple (t_dense, x_dense, u_dense) of shapes ((N,), (4, N), (1, N))
+    """
     # Discard NLP states and multipliers. Only primal controls are resampled,
     # then propagated to form a dynamically consistent common reference.
     _, coarse_control, metadata = coarse_cartpole_initializer(p)
@@ -251,8 +289,17 @@ def cartpole_linearized_flows(
     u: np.ndarray,
     t_nodes: np.ndarray,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
-    """Linearize each physical interval flow."""
-
+    """
+    Integrates physical interval flows Phi_k and sensitivities (D_x Phi_k, D_u Phi_k).
+    Args:
+        - x: reference states at knots, shape (4, K)
+        - u: reference ZOH forces, shape (1, K - 1)
+        - t_nodes: knot timestamps, shape (K,)
+    Returns:
+        - flows: list of K - 1 terminal states, each shape (4,)
+        - state_jacobians: list of K - 1 matrices D_x Phi_k, each shape (4, 4)
+        - control_jacobians: list of K - 1 matrices D_u Phi_k, each shape (4, 1)
+    """
     flows: list[np.ndarray] = []
     state_jacobians: list[np.ndarray] = []
     control_jacobians: list[np.ndarray] = []
@@ -275,8 +322,15 @@ def cartpole_stage_cost(
     u: np.ndarray,
     p: CartpoleParameters = CARTPOLE,
 ) -> float:
-    """Evaluate the common normalized control-effort objective."""
-
+    """
+    Evaluates normalized quadratic control effort J_0(u) = 2e-3 * dt * sum_k (u_k / F_max)**2.
+    Args:
+        - x: knot states (unused), shape (4, K)
+        - u: ZOH interval forces, shape (1, K - 1)
+        - p: cart-pole physical parameters
+    Returns:
+        - cost: scalar quadratic effort
+    """
     del x
     dt = p.final_time / (p.knots - 1)
     return float(dt * 2e-3 * np.sum((u[0] / p.force_max) ** 2))
@@ -289,8 +343,17 @@ def cartpole_penalty_objective(
     virtual_weight: float,
     terminal_weight: float,
 ) -> tuple[float, np.ndarray]:
-    """Evaluate the nonlinear SCvx model-agreement objective."""
-
+    """
+    Evaluates nonlinear SCvx merit J_nl(x, u) = J_0(u) + w_v * ||D_x^-1 d||_1 + w_f * ||D_x^-1 e_f||_1.
+    Args:
+        - x: shooting states at knots, shape (4, K)
+        - u: ZOH interval forces, shape (1, K - 1)
+        - virtual_weight: l1 penalty weight on scaled shooting defects
+        - terminal_weight: l1 penalty weight on scaled terminal residual
+    Returns:
+        - value: scalar nonlinear merit value
+        - scaled_defects: componentwise-scaled shooting residuals, shape (4, K - 1)
+    """
     defects = nonlinear_defects(
         cartpole_f,
         CARTPOLE.t_nodes,
@@ -311,8 +374,17 @@ def cartpole_rollout_metrics(
     x_nodes: np.ndarray,
     u: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, float]]:
-    """Roll out a candidate and evaluate common cart-pole metrics."""
-
+    """
+    Propagates open-loop ZOH controls on a dense grid and evaluates track/defect/terminal diagnostics.
+    Args:
+        - x_nodes: shooting states at knots, shape (4, K)
+        - u: ZOH interval forces, shape (1, K - 1)
+    Returns:
+        - t_dense: dense evaluation timestamps, shape (N,)
+        - x_dense: open-loop dense states, shape (4, N)
+        - u_dense: ZOH controls on t_dense, shape (1, N)
+        - metrics: scalar diagnostic dictionary
+    """
     t_dense, x_dense, u_dense = zoh_dense_rollout(
         cartpole_f,
         CARTPOLE.t_nodes,
@@ -362,10 +434,20 @@ def solve_cartpole_scvx(
     virtual_weight: float = 80.0,
     terminal_weight: float = 100.0,
 ) -> TrajectoryResult:
-    """Solve one affine model or the ratio-managed node-only SCvx loop."""
-
-    xbar = initial_x.copy()
-    ubar = initial_u.copy()
+    """
+    Solves one affine subproblem (one_shot=True) or the ratio-managed trust-region node-only SCvx loop.
+    Args:
+        - initial_x: initial knot reference states, shape (4, K)
+        - initial_u: initial ZOH reference forces, shape (1, K - 1)
+        - max_outer: outer iteration cap when one_shot is False
+        - one_shot: solve only the first affine subproblem without reference updates
+        - virtual_weight: l1 exact-penalty weight on scaled virtual controls
+        - terminal_weight: l1 penalty weight on scaled terminal error in nonlinear merit
+    Returns:
+        - result: TrajectoryResult (x_nodes shape (4, K), u_nodes shape (1, K - 1))
+    """
+    xbar = initial_x.copy()  # (4, K)
+    ubar = initial_u.copy()  # (1, K - 1)
     t_nodes = CARTPOLE.t_nodes
     trust_radius = 6.0
     trust_min, trust_max = 1e-4, 30.0
@@ -566,8 +648,17 @@ def cartpole_augmented_f_jac(
     xa: np.ndarray,
     u: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate the track-violation-augmented flow and Jacobians."""
-
+    """
+    Evaluates track-augmented dynamics d(x, y)/dt = (f(x, u), Lambda_track(p)) and Jacobians.
+    Args:
+        - t: timestamp in [0, t_f]
+        - xa: augmented state [p, theta, p_dot, theta_dot, y], shape (5,)
+        - u: horizontal cart force [F], shape (1,)
+    Returns:
+        - dynamics: augmented vector field, shape (5,)
+        - state_jacobian: d(dynamics)/d(xa), shape (5, 5)
+        - control_jacobian: d(dynamics)/du, shape (5, 1)
+    """
     physical, physical_a, physical_b = cartpole_f_jac(
         t,
         xa[:4],
@@ -602,8 +693,7 @@ def cartpole_augmented_f(
     xa: np.ndarray,
     u: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate the track-violation-augmented dynamics."""
-
+    """Evaluates track-violation-augmented cart-pole vector field, shape (5,)."""
     return cartpole_augmented_f_jac(t, xa, u)[0]
 
 
@@ -611,9 +701,15 @@ def cartpole_augmented_reference(
     physical_x: np.ndarray,
     u: np.ndarray,
 ) -> np.ndarray:
-    """Roll out the initial augmented shooting reference."""
-
-    xa = np.vstack([physical_x, np.zeros((1, physical_x.shape[1]))])
+    """
+    Propagates the augmented state xa = (x, y) forward from xa_0 = 0 under reference controls u.
+    Args:
+        - physical_x: physical reference states (provides knot count K), shape (4, K)
+        - u: reference ZOH forces, shape (1, K - 1)
+    Returns:
+        - xa: dynamically consistent augmented reference states, shape (5, K)
+    """
+    xa = np.vstack([physical_x, np.zeros((1, physical_x.shape[1]))])  # (5, K)
     xa[:, 0] = np.concatenate([np.zeros(4), [0.0]])
     for k, (ta, tb) in enumerate(zip(CARTPOLE.t_nodes[:-1], CARTPOLE.t_nodes[1:])):
         xa[:, k + 1] = integrate_flow(
@@ -630,8 +726,16 @@ def cartpole_augmented_linearized_flows(
     xa: np.ndarray,
     u: np.ndarray,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
-    """Linearize each augmented interval flow."""
-
+    """
+    Integrates augmented interval flows Phi_k and sensitivities (D_xa Phi_k, D_u Phi_k).
+    Args:
+        - xa: reference augmented states, shape (5, K)
+        - u: reference ZOH forces, shape (1, K - 1)
+    Returns:
+        - flows: list of K - 1 terminal states, each shape (5,)
+        - state_jacobians: list of K - 1 matrices D_xa Phi_k, each shape (5, 5)
+        - control_jacobians: list of K - 1 matrices D_u Phi_k, each shape (5, 1)
+    """
     flows: list[np.ndarray] = []
     state_jacobians: list[np.ndarray] = []
     control_jacobians: list[np.ndarray] = []
@@ -653,15 +757,21 @@ def cartpole_augmented_defects(
     xa: np.ndarray,
     u: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate scaled augmented shooting defects."""
-
+    """
+    Evaluates scaled augmented shooting defects (xa_{k+1} - Phi_k(xa_k, u_k)) / scale.
+    Args:
+        - xa: augmented shooting states, shape (5, K)
+        - u: ZOH interval forces, shape (1, K - 1)
+    Returns:
+        - scaled_defects: componentwise-scaled shooting residuals, shape (5, K - 1)
+    """
     defects = nonlinear_defects(
         cartpole_augmented_f,
         CARTPOLE.t_nodes,
         xa,
         u,
     )
-    return defects / CART_AUG_SCALE[:, None]
+    return defects / CART_AUG_SCALE[:, None]  # (5, K - 1)
 
 
 def cartpole_ct_penalty(
@@ -671,9 +781,18 @@ def cartpole_ct_penalty(
     defect_weight: float,
     terminal_weight: float,
 ) -> tuple[float, np.ndarray]:
-    """Evaluate the nonlinear CT-SCvx penalty objective."""
-
-    defects = cartpole_augmented_defects(xa, u)
+    """
+    Evaluates nonlinear CT-SCvx composite objective Theta(xa, u) = J_0(u) + lambda * ||d||_1 + w_f * ||e_f||_1.
+    Args:
+        - xa: augmented shooting states, shape (5, K)
+        - u: ZOH interval forces, shape (1, K - 1)
+        - defect_weight: l1 penalty weight on scaled augmented shooting defects
+        - terminal_weight: l1 penalty weight on scaled terminal residual
+    Returns:
+        - value: scalar composite merit value
+        - defects: scaled augmented shooting residuals, shape (5, K - 1)
+    """
+    defects = cartpole_augmented_defects(xa, u)  # (5, K - 1)
     terminal = (xa[:4, -1] - CARTPOLE_TARGET) / CARTPOLE.state_scale
     value = (
         cartpole_stage_cost(xa[:4], u)
@@ -705,10 +824,22 @@ def solve_cartpole_ctscvx(
     ),
     stage_iterations: int = 24,
 ) -> TrajectoryResult:
-    """Solve the prox-linear CT-SCvx cart-pole formulation."""
-
-    xbar = cartpole_augmented_reference(initial_x, initial_u)
-    ubar = initial_u.copy()
+    """
+    Solves the prox-linear CT-SCvx cart-pole swing-up with y_{k+1} - y_k <= eps and continuation
+    over epsilon_schedule from the shared physical rollout reference (initial_x, initial_u).
+    Args:
+        - initial_x: initial physical reference states, shape (4, K)
+        - initial_u: initial ZOH reference forces, shape (1, K - 1)
+        - defect_weight: l1 exact-penalty weight on scaled augmented shooting defects
+        - terminal_weight: l1 penalty weight on scaled terminal error in nonlinear merit
+        - initial_prox_weight: initial inverse proximal step weight 1 / rho_0
+        - epsilon_schedule: decreasing continuation values for per-interval y budget
+        - stage_iterations: outer prox-linear iteration cap per continuation stage
+    Returns:
+        - result: augmented TrajectoryResult (x_nodes shape (5, K), u_nodes shape (1, K - 1))
+    """
+    xbar = cartpole_augmented_reference(initial_x, initial_u)  # (5, K)
+    ubar = initial_u.copy()  # (1, K - 1)
     history: dict[str, list[float]] = {
         "penalty_objective": [],
         "max_defect": [],

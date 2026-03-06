@@ -21,7 +21,7 @@ from .numerics import (
 
 @dataclass(frozen=True)
 class RocketParameters:
-    """Parameters from the pinned CT-SCvx three-DoF example."""
+    """Physical and grid parameters for 3-DoF Mars powered descent (K = 8, t_f = 84 s)."""
 
     knots: int = 8
     final_time: float = 84.0
@@ -83,8 +83,15 @@ def rocket_envelopes(
     t: float,
     p: RocketParameters = ROCKET,
 ) -> dict[str, float]:
-    """Return conservative mass-dependent normalized thrust envelopes."""
-
+    """
+    Computes Taylor-approximated log-mass thrust envelopes around z_0(t) = log(m_fast(t)):
+    lower quadratic mu_1 * (1 - dz + 0.5 * dz**2) <= sigma and upper affine sigma <= mu_2 * (1 - dz).
+    Args:
+        - t: physical timestamp in [0, t_f]
+        - p: rocket physical parameters
+    Returns:
+        - env: coefficients {mu1, mu2, p0, p1, pmin, a1, b1, c1, a2, b2}
+    """
     # These time-indexed mass bounds yield convex envelopes in log mass. They
     # are a separate approximation from the lossless thrust-magnitude lift.
     m_fast = p.wet_mass - p.alpha * p.thrust_max * t
@@ -115,18 +122,34 @@ def rocket_physical_f(
     u: np.ndarray,
     p: RocketParameters = ROCKET,
 ) -> np.ndarray:
-    """Evaluate the log-mass, mass-normalized rocket dynamics."""
-
+    """
+    Evaluates affine 3-DoF rocket dynamics dx/dt = [v, g + a, -alpha * sigma].
+    Args:
+        - t: timestamp (unused; autonomous)
+        - x: state [r_x, r_y, r_z, v_x, v_y, v_z, z], shape (7,)
+        - u: control [a_x, a_y, a_z, sigma], shape (4,)
+        - p: rocket physical parameters
+    Returns:
+        - dx_dt: time derivative, shape (7,)
+    """
     del t
-    return np.concatenate([x[3:6], p.gravity + u[:3], [-p.alpha * u[3]]])
+    return np.concatenate([x[3:6], p.gravity + u[:3], [-p.alpha * u[3]]])  # (7,)
 
 
 def rocket_affine_zoh(
     dt: float,
     p: RocketParameters = ROCKET,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute the exact ZOH matrices for the affine physical dynamics."""
-
+    """
+    Computes exact ZOH transition x_{k+1} = A_d x_k + B_d u_k + c_d via matrix exponential.
+    Args:
+        - dt: interval duration
+        - p: rocket physical parameters
+    Returns:
+        - A_d: discrete state transition matrix, shape (7, 7)
+        - B_d: discrete ZOH input matrix, shape (7, 4)
+        - c_d: discrete gravity drift vector, shape (7,)
+    """
     continuous_a = np.block(
         [
             [np.zeros((3, 3)), np.eye(3), np.zeros((3, 1))],
@@ -147,11 +170,11 @@ def rocket_affine_zoh(
             [np.zeros((5, 12))],
         ]
     )
-    transition = expm(block * dt)
+    transition = expm(block * dt)  # (12, 12)
     return (
-        transition[:7, :7],
-        transition[:7, 7:11],
-        transition[:7, 11],
+        transition[:7, :7],  # (7, 7)
+        transition[:7, 7:11],  # (7, 4)
+        transition[:7, 11],  # (7,)
     )
 
 
@@ -161,8 +184,18 @@ def rocket_path_raw_and_jac(
     u: np.ndarray,
     p: RocketParameters = ROCKET,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate scaled path functions and their Jacobians."""
-
+    """
+    Evaluates scaled path inequalities g(t, x, u) <= 0 and analytic Jacobians (dg/dx, dg/du).
+    Args:
+        - t: timestamp in [0, t_f]
+        - x: physical state [r, v, z], shape (7,)
+        - u: lifted control [a, sigma], shape (4,)
+        - p: rocket physical parameters
+    Returns:
+        - g_scaled: scaled path values (positive = violation), shape (10,)
+        - dg_dx: state Jacobian, shape (10, 7)
+        - dg_du: control Jacobian, shape (10, 4)
+    """
     env = rocket_envelopes(t, p)
     tan_glide = np.tan(np.deg2rad(p.glide_slope_deg))
     cos_point = np.cos(np.deg2rad(p.pointing_deg))
@@ -201,9 +234,9 @@ def rocket_path_raw_and_jac(
     state_jacobian[9, 6] = env["b2"]
     control_jacobian[9, 3] = 1.0
     return (
-        ROCKET_PATH_SCALE * raw,
-        ROCKET_PATH_SCALE[:, None] * state_jacobian,
-        ROCKET_PATH_SCALE[:, None] * control_jacobian,
+        ROCKET_PATH_SCALE * raw,  # (10,)
+        ROCKET_PATH_SCALE[:, None] * state_jacobian,  # (10, 7)
+        ROCKET_PATH_SCALE[:, None] * control_jacobian,  # (10, 4)
     )
 
 
@@ -212,8 +245,7 @@ def rocket_path_values(
     x: np.ndarray,
     u: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate the scaled rocket path functions."""
-
+    """Evaluates scaled rocket path functions g(t, x, u), shape (10,)."""
     return rocket_path_raw_and_jac(t, x, u)[0]
 
 
@@ -222,9 +254,18 @@ def rocket_augmented_f_jac(
     xa: np.ndarray,
     u: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate glide-slope-augmented dynamics and Jacobians."""
-
-    x = xa[:7]
+    """
+    Evaluates glide-slope-augmented dynamics d(x, y)/dt = (f(x, u), [g_glide]_+**2) and Jacobians.
+    Args:
+        - t: timestamp in [0, t_f]
+        - xa: augmented state [r, v, z, y], shape (8,)
+        - u: lifted control [a, sigma], shape (4,)
+    Returns:
+        - dynamics: augmented vector field, shape (8,)
+        - state_jacobian: d(dynamics)/d(xa), shape (8, 8)
+        - control_jacobian: d(dynamics)/du, shape (8, 4)
+    """
+    x = xa[:7]  # (7,)
     path, state_path_jac, control_path_jac = rocket_path_raw_and_jac(
         t,
         x,
@@ -250,8 +291,7 @@ def rocket_augmented_f(
     xa: np.ndarray,
     u: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate the glide-slope-augmented rocket dynamics."""
-
+    """Evaluates glide-slope-augmented rocket vector field, shape (8,)."""
     return rocket_augmented_f_jac(t, xa, u)[0]
 
 
@@ -259,8 +299,14 @@ def rocket_dense_metrics(
     result: TrajectoryResult,
     p: RocketParameters = ROCKET,
 ) -> dict[str, float]:
-    """Measure nodal and dense rocket path violations."""
-
+    """
+    Evaluates nodal and dense inter-sample path violations and physical thrust/glide margins.
+    Args:
+        - result: solved rocket TrajectoryResult
+        - p: rocket physical parameters
+    Returns:
+        - metrics: scalar diagnostic dictionary
+    """
     dense_values = np.column_stack(
         [
             rocket_path_values(t, x[:7], u)
@@ -318,9 +364,16 @@ def rocket_dense_metrics(
 def solve_node_only_lcvx(
     p: RocketParameters = ROCKET,
 ) -> tuple[TrajectoryResult, np.ndarray]:
-    """Solve the node-only lifted rocket problem once."""
-
-    t_nodes = p.t_nodes
+    """
+    Solves the single-shot node-only 3-DoF LCvx SOCP: min -z(t_f) subject to exact ZOH affine
+    dynamics, lifted thrust cone ||a_k||_2 <= sigma_k, and nodal state/control envelopes.
+    Args:
+        - p: rocket physical parameters
+    Returns:
+        - result: nodal and dense TrajectoryResult (x_nodes shape (7, K), u_nodes shape (4, K - 1))
+        - u_nodes: full knot-indexed control solution including duplicated terminal column, shape (4, K)
+    """
+    t_nodes = p.t_nodes  # (K,)
     dt = t_nodes[1] - t_nodes[0]
     discrete_a, discrete_b, discrete_c = rocket_affine_zoh(dt, p)
     x = cp.Variable((7, p.knots), name="rocket_state")
@@ -381,8 +434,8 @@ def solve_node_only_lcvx(
     if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
         raise RuntimeError(f"LCvx solve failed: {problem.status}")
 
-    x_nodes = np.asarray(x.value)
-    u_nodes = np.asarray(u.value)
+    x_nodes = np.asarray(x.value)  # (7, K)
+    u_nodes = np.asarray(u.value)  # (4, K)
     t_dense, x_dense, u_dense = zoh_dense_rollout(
         rocket_physical_f,
         t_nodes,
@@ -435,8 +488,17 @@ def rocket_linearized_flows(
     u: np.ndarray,
     t_nodes: np.ndarray,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
-    """Linearize every augmented interval flow."""
-
+    """
+    Integrates augmented interval flows Phi_k and sensitivities (D_xa Phi_k, D_u Phi_k).
+    Args:
+        - xa: reference augmented states, shape (8, K)
+        - u: reference ZOH controls, shape (4, K - 1)
+        - t_nodes: knot timestamps, shape (K,)
+    Returns:
+        - flows: list of K - 1 terminal states, each shape (8,)
+        - state_jacobians: list of K - 1 matrices D_xa Phi_k, each shape (8, 8)
+        - control_jacobians: list of K - 1 matrices D_u Phi_k, each shape (8, 4)
+    """
     flows: list[np.ndarray] = []
     state_jacobians: list[np.ndarray] = []
     control_jacobians: list[np.ndarray] = []
@@ -459,8 +521,15 @@ def rocket_actual_augmented_defects(
     u: np.ndarray,
     t_nodes: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate scaled augmented shooting defects."""
-
+    """
+    Evaluates scaled augmented shooting defects (xa_{k+1} - Phi_k(xa_k, u_k)) / scale.
+    Args:
+        - xa: augmented shooting states, shape (8, K)
+        - u: ZOH interval controls, shape (4, K - 1)
+        - t_nodes: knot timestamps, shape (K,)
+    Returns:
+        - defects: scaled shooting residuals, shape (8, K - 1)
+    """
     defects = []
     for k, (ta, tb) in enumerate(zip(t_nodes[:-1], t_nodes[1:])):
         flow = integrate_flow(
@@ -482,9 +551,19 @@ def rocket_penalty_objective(
     penalty_weight: float,
     cost_factor: float,
 ) -> tuple[float, np.ndarray]:
-    """Evaluate the nonlinear penalty objective used in backtracking."""
-
-    defects = rocket_actual_augmented_defects(xa, u, t_nodes)
+    """
+    Evaluates nonlinear composite objective Theta(xa, u) = J_fuel(xa) + lambda * ||d_y||_1.
+    Args:
+        - xa: augmented shooting states, shape (8, K)
+        - u: ZOH interval controls, shape (4, K - 1)
+        - t_nodes: knot timestamps, shape (K,)
+        - penalty_weight: exact l1 penalty weight on y-row shooting defects
+        - cost_factor: scaling weight on normalized terminal log-mass
+    Returns:
+        - theta: scalar composite merit value
+        - defects: scaled augmented shooting residuals, shape (8, K - 1)
+    """
+    defects = rocket_actual_augmented_defects(xa, u, t_nodes)  # (8, K - 1)
     cost = -cost_factor * (xa[6, -1] - np.log(ROCKET.dry_mass)) / ROCKET_STATE_SCALE[6]
     # Physical dynamics are imposed with their affine map in the subproblem;
     # only the nonlinear accumulated-violation row needs this defect penalty.
@@ -517,10 +596,22 @@ def solve_rocket_ct(
     stage_iterations: int = 24,
     use_backtracking: bool = True,
 ) -> TrajectoryResult:
-    """Solve the prox-linear continuous-time glide-slope formulation."""
-
-    t_nodes = initial.t_nodes
-    xbar = np.vstack([initial.x_nodes, np.zeros((1, initial.x_nodes.shape[1]))])
+    """
+    Solves the prox-linear continuous-time glide-slope rocket problem with y_{k+1} - y_k <= eps
+    and continuation over epsilon_schedule warm-started from initial.
+    Args:
+        - initial: primal warm-start TrajectoryResult (e.g. from solve_node_only_lcvx)
+        - penalty_weight: l1 defect penalty weight lambda
+        - cost_factor: terminal log-mass objective weight
+        - initial_prox_weight: initial inverse proximal step weight 1 / rho_0
+        - epsilon_schedule: decreasing continuation values for per-interval y budget
+        - stage_iterations: outer prox-linear iteration cap per continuation stage
+        - use_backtracking: adapt trial proximal weight via sufficient-decrease backtracking
+    Returns:
+        - result: augmented TrajectoryResult (x_nodes shape (8, K), u_nodes shape (4, K - 1))
+    """
+    t_nodes = initial.t_nodes  # (K,)
+    xbar = np.vstack([initial.x_nodes, np.zeros((1, initial.x_nodes.shape[1]))])  # (8, K)
     ubar = initial.u_nodes.copy()
     prox_weight = initial_prox_weight
     current_theta, current_defects = rocket_penalty_objective(

@@ -14,8 +14,7 @@ from .rocket import ROCKET, rocket_path_values
 
 
 def set_plot_style() -> None:
-    """Apply the notebook's restrained plotting style."""
-
+    """Configures Matplotlib rcParams for notebook figures."""
     mpl.rcParams.update(
         {
             "figure.figsize": (8.0, 4.6),
@@ -33,8 +32,7 @@ def set_plot_style() -> None:
 
 
 def figure_lcvx_lifting() -> mpl.figure.Figure:
-    """Draw the thrust annulus and its lifted convex relaxation."""
-
+    """Plots the 2D nonconvex thrust annulus rho_min <= ||T||_2 <= rho_max and lifted SOC slice."""
     node_color = "#6C78E8"
     tight_color = "#E66A4E"
     dark_color = "#272A31"
@@ -128,8 +126,7 @@ def figure_lcvx_lifting() -> mpl.figure.Figure:
 
 
 def figure_intersample_concept() -> mpl.figure.Figure:
-    """Illustrate a hidden path violation and its accumulated state."""
-
+    """Plots an inter-sample path excursion g(t) > 0 and its monotone integral y(t) = int [g]_+**2 dt."""
     node_color = "#6C78E8"
     violation_color = "#E66A4E"
     dark_color = "#272A31"
@@ -203,10 +200,17 @@ def figure_intersample_concept() -> mpl.figure.Figure:
 def rocket_glide_quantities(
     result: TrajectoryResult,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return radial distance, altitude, and scaled glide violation."""
-
-    radial = np.linalg.norm(result.x_dense[:2], axis=0)
-    altitude = result.x_dense[2]
+    """
+    Extracts horizontal distance ||r_xy||_2, altitude r_z, and scaled violation [g_glide]_+ on t_dense.
+    Args:
+        - result: rocket TrajectoryResult with x_dense of shape (7 or 8, N)
+    Returns:
+        - radial: horizontal range ||r_xy(t)||_2, shape (N,)
+        - altitude: vertical coordinate r_z(t), shape (N,)
+        - glide_violation: nonnegative scaled glide-slope violation, shape (N,)
+    """
+    radial = np.linalg.norm(result.x_dense[:2], axis=0)  # (N,)
+    altitude = result.x_dense[2]  # (N,)
     values = np.array(
         [
             rocket_path_values(t, x[:7], u)[0]
@@ -224,8 +228,14 @@ def figure_rocket_results(
     node_result: TrajectoryResult,
     ct_result: TrajectoryResult,
 ) -> mpl.figure.Figure:
-    """Compare node-only LCvx with continuous-time glide treatment."""
-
+    """
+    Plots 2x2 comparison of node-only LCvx vs. continuous-time glide-slope rocket rollouts.
+    Args:
+        - node_result: node-only LCvx TrajectoryResult
+        - ct_result: continuous-time glide-slope TrajectoryResult
+    Returns:
+        - fig: 2x2 Matplotlib Figure
+    """
     node_color = "#6C78E8"
     ct_color = "#E66A4E"
     safe_color = "#6EAD72"
@@ -339,8 +349,15 @@ def figure_cartpole_results(
     node_result: TrajectoryResult,
     ct_result: TrajectoryResult,
 ) -> mpl.figure.Figure:
-    """Compare one affine solve, node-only SCvx, and CT-SCvx."""
-
+    """
+    Plots 2x2 comparison of one affine model, node-only SCvx, and CT-SCvx cart-pole rollouts.
+    Args:
+        - one_shot: single affine subproblem TrajectoryResult
+        - node_result: ratio-managed node-only SCvx TrajectoryResult
+        - ct_result: prox-linear CT-SCvx TrajectoryResult
+    Returns:
+        - fig: 2x2 Matplotlib Figure
+    """
     affine_color = "#82C9E8"
     node_color = "#6C78E8"
     ct_color = "#E66A4E"
@@ -453,8 +470,15 @@ def figure_iteration_histories(
     cartpole_scvx: TrajectoryResult,
     cartpole_ct: TrajectoryResult,
 ) -> mpl.figure.Figure:
-    """Compare model agreement and continuation histories."""
-
+    """
+    Plots 1x3 outer-loop defect convergence and epsilon-continuation histories.
+    Args:
+        - rocket_ct: continuous-time glide-slope rocket TrajectoryResult
+        - cartpole_scvx: node-only SCvx cart-pole TrajectoryResult
+        - cartpole_ct: prox-linear CT-SCvx cart-pole TrajectoryResult
+    Returns:
+        - fig: 1x3 Matplotlib Figure
+    """
     node_color = "#6C78E8"
     ct_color = "#E66A4E"
     reference_color = "#7A7A7A"
