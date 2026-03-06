@@ -26,10 +26,6 @@ uv run jupyter nbconvert \
 
 The notebook is
 [`Convexification.ipynb`](Convexification.ipynb).
-<<<<<<< HEAD
-This is an educational Python implementation informed by the pinned official
-CT-SCvx repository and later reference software; it is not the historical
-paper code.
 
 ## Related
 
@@ -40,5 +36,3 @@ factorization-free first-order method outperform a more general implicit
 solve? Interestingly, this direction has been developed for real-time
 onboard 6-DoF powered-descent guidance in
 [AIAA 2023-2003](https://doi.org/10.2514/6.2023-2003).
-=======
->>>>>>> 4c93c22c02cfb1ea3f3e118d7feeccc2d8e1e40b
